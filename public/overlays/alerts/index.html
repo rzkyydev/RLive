@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="color-scheme" content="dark">
+<title>RLive alerts overlay</title>
+<style>
+  :root { color-scheme: dark; --font: "Segoe UI", sans-serif; --size: 32px; --color: #fff; --bg: rgba(0,0,0,.55); }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
+  body { font-family: var(--font); font-size: var(--size); color: var(--color); }
+  #stack { position: fixed; display: flex; flex-direction: column; gap: .5em; max-width: 100%; padding: 16px; }
+  #stack.pos-top_left { top: 0; left: 0; align-items: flex-start; }
+  #stack.pos-top_right { top: 0; right: 0; align-items: flex-end; }
+  #stack.pos-bottom_left { bottom: 0; left: 0; align-items: flex-start; }
+  #stack.pos-bottom_right { bottom: 0; right: 0; align-items: flex-end; }
+  #stack.pos-center { top: 50%; left: 50%; transform: translate(-50%, -50%); align-items: center; }
+  .alert { display: flex; align-items: center; gap: .6em; width: fit-content; max-width: 100%;
+           padding: .5em .9em; border-radius: .6em; background: var(--bg); border-left: .18em solid var(--accent, #fff);
+           overflow-wrap: anywhere; transition: opacity .35s ease, transform .35s ease; }
+  .alert img { width: 2.2em; height: 2.2em; flex: none; border-radius: 50%; object-fit: cover; }
+  .alert .title { font-weight: 800; line-height: 1.1; }
+  .alert .text { opacity: .95; line-height: 1.2; }
+  .alert[data-kind="gift"] { --accent: #f0b955; }
+  .alert[data-kind="follow"] { --accent: #5fd3a3; }
+  .alert[data-kind="share"] { --accent: #8aa4ff; }
+  .alert[data-kind="like"] { --accent: #ff5d6c; }
+  .anim-fade .alert { animation: fade .35s ease both; }
+  .anim-slide.pos-top_left .alert, .anim-slide.pos-bottom_left .alert { animation: slide-l .35s ease both; }
+  .anim-slide.pos-top_right .alert, .anim-slide.pos-bottom_right .alert, .anim-slide.pos-center .alert { animation: slide-r .35s ease both; }
+  .anim-pop .alert { animation: pop .3s cubic-bezier(.2,1.4,.4,1) both; }
+  .alert.out { opacity: 0; }
+  .anim-pop .alert.out { transform: scale(.85); }
+  @keyframes fade { from { opacity: 0; } }
+  @keyframes slide-l { from { opacity: 0; transform: translateX(-60px); } }
+  @keyframes slide-r { from { opacity: 0; transform: translateX(60px); } }
+  @keyframes pop { from { opacity: 0; transform: scale(.6); } }
+</style>
+</head>
+<body>
+<div id="stack"></div>
+<script>
+(() => {
+  "use strict";
+  const token = new URLSearchParams(location.search).get("token") || "";
+  const stack = document.getElementById("stack");
+  const MAX_QUEUE = 50;
+  const KINDS = ["gift", "follow", "share", "like", "custom"];
+  const FALLBACK = { font_family: "Segoe UI", font_size: 32, text_color: "#ffffff", background_color: "#000000",
+                     background_opacity: 55, position: "top_right", animation: "pop", duration_ms: 6000, max_visible: 3 };
+  let style = FALLBACK;
+  const queue = [];
+  let visible = 0;
+
+  function rgba(hex, opacity) {
+    const n = parseInt(hex.slice(1), 16);
+    return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${Math.min(100, Math.max(0, opacity)) / 100})`;
+  }
+
+  function applyConfig(config) {
+    style = Object.assign({}, FALLBACK, config && config.style);
+    const root = document.documentElement.style;
+    root.setProperty("--font", `"${style.font_family}", "Segoe UI", sans-serif`);
+    root.setProperty("--size", `${style.font_size}px`);
+    root.setProperty("--color", style.text_color);
+    root.setProperty("--bg", rgba(style.background_color, style.background_opacity));
+    stack.className = `pos-${style.position} anim-${style.animation}`;
+    pump();
+  }
+
+  function show(a) {
+    const el = document.createElement("div");
+    el.className = "alert";
+    el.dataset.kind = KINDS.includes(a.kind) ? a.kind : "custom";
+    if (typeof a.avatar === "string" && a.avatar.startsWith("https://")) {
+      const img = new Image();
+      img.referrerPolicy = "no-referrer";
+      img.alt = "";
+      img.onerror = () => img.remove();
+      img.src = a.avatar;
+      el.append(img);
+    }
+    const body = document.createElement("div");
+    const title = document.createElement("div");
+    title.className = "title";
+    title.textContent = a.title || "";
+    const text = document.createElement("div");
+    text.className = "text";
+    text.textContent = a.text || "";
+    body.append(title, text);
+    el.append(body);
+    stack.append(el);
+    visible++;
+    setTimeout(() => {
+      el.classList.add("out");
+      setTimeout(() => { el.remove(); visible--; pump(); }, 350);
+    }, style.duration_ms);
+  }
+
+  function pump() {
+    while (visible < style.max_visible && queue.length) show(queue.shift());
+  }
+
+  function handle(m) {
+    switch (m.type) {
+      case "hello":
+      case "config": applyConfig(m.config); break;
+      case "alert":
+        queue.push(m);
+        while (queue.length > MAX_QUEUE) queue.shift();
+        pump();
+        break;
+      case "clear": queue.length = 0; break;
+    }
+  }
+
+  let delay = 1000;
+  function connect() {
+    const ws = new WebSocket(`ws://${location.host}/ws/alerts?token=${encodeURIComponent(token)}`);
+    ws.onopen = () => { delay = 1000; };
+    ws.onmessage = (e) => { try { handle(JSON.parse(e.data)); } catch (_) { /* ignore malformed frames */ } };
+    ws.onclose = () => { setTimeout(connect, delay); delay = Math.min(delay * 2, 10000); };
+    ws.onerror = () => ws.close();
+  }
+
+  applyConfig(null);
+  connect();
+})();
+</script>
+</body>
+</html>

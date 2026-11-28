@@ -1,0 +1,58 @@
+[package]
+name = "rlive"
+version = "0.1.0"
+description = "Lightweight TikTok LIVE controller"
+edition = "2021"
+rust-version = "1.77"
+
+[lib]
+name = "rlive_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[features]
+default = ["desktop"]
+# The Tauri desktop shell. Without it only the core (events, engine, connector, storage) is built,
+# which is enough for `cargo test` and the `live_probe` example.
+desktop = ["dep:tauri", "dep:tauri-build", "dep:tauri-plugin-dialog"]
+
+[[bin]]
+name = "rlive"
+path = "src/main.rs"
+required-features = ["desktop"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [], optional = true }
+
+[dependencies]
+tauri = { version = "2", features = [], optional = true }
+# Native file picker for importing sounds.
+tauri-plugin-dialog = { version = "2", optional = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+# Minimal feature set: channels (sync), select! (macros), timeouts (time), task spawning (rt).
+tokio = { version = "1", features = ["sync", "macros", "time", "rt", "net"] }
+
+# Local, patched copy of the unofficial `tiktoklive` crate (see vendor/tiktoklive/RLIVE_PATCHES.md).
+tiktoklive = { path = "vendor/tiktoklive" }
+# Message types of the generated TikTok protocol; the generated code pins exactly this version.
+protobuf = "=3.5.1"
+# catch_unwind for the (unofficial) TikTok client future
+futures-util = "0.3"
+# Sound playback. Decoders are limited to WAV, MP3, OGG Vorbis and FLAC to keep the build small.
+rodio = { version = "0.23.0", default-features = false, features = ["playback", "wav", "mp3", "flac", "vorbis"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws"] }
+getrandom = "0.3"
+
+[dev-dependencies]
+tempfile = "3"
+# `signal` is only for the live_probe example (Ctrl+C).
+tokio = { version = "1", features = ["sync", "macros", "time", "rt", "signal"] }
+# Used only by the loopback websocket tests that exercise the TikTok adapter with real protobuf frames.
+tokio-tungstenite = "0.16"
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = true

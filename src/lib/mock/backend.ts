@@ -423,6 +423,7 @@ const COMMANDS: Record<string, (args: Record<string, unknown>) => unknown> = {
     debug_build: true,
     data_dir: "Web preview: stored in this browser (localStorage)",
     config_dir: "Web preview: stored in this browser (localStorage)",
+    log_file: "Web preview: no log file (browser console only)",
     notes: [
       {
         file: "settings.json",

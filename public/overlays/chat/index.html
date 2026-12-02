@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="color-scheme" content="dark">
+<title>RLive chat overlay</title>
+<style>
+  :root { color-scheme: dark; --font: "Segoe UI", sans-serif; --size: 26px; --color: #fff; --bg: rgba(0,0,0,0); }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
+  body { font-family: var(--font); font-size: var(--size); color: var(--color); }
+  #stack { position: fixed; display: flex; flex-direction: column; gap: .2em; max-width: 100%; padding: 14px; }
+  #stack.pos-top_left { top: 0; left: 0; align-items: flex-start; }
+  #stack.pos-top_right { top: 0; right: 0; align-items: flex-end; }
+  #stack.pos-bottom_left { bottom: 0; left: 0; align-items: flex-start; }
+  #stack.pos-bottom_right { bottom: 0; right: 0; align-items: flex-end; }
+  #stack.pos-center { top: 50%; left: 50%; transform: translate(-50%, -50%); align-items: center; }
+
+  /* One line per message: name, then text. No box unless a background opacity is set. */
+  .msg { display: flex; align-items: baseline; gap: .4em; width: fit-content; max-width: 100%;
+         padding: .12em .6em; border-radius: .6em; background: var(--bg); line-height: 1.3;
+         overflow-wrap: anywhere; text-shadow: 0 1px 3px rgba(0,0,0,.85), 0 0 8px rgba(0,0,0,.45);
+         transition: opacity .3s ease, transform .3s ease; }
+  .msg img { align-self: center; width: 1.45em; height: 1.45em; flex: none; border-radius: 50%; object-fit: cover; }
+  .msg .name { font-weight: 700; flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .msg .name::after { content: ":"; font-weight: 400; opacity: .7; }
+  .msg .text { min-width: 0; }
+
+  .anim-fade .msg { animation: fade .3s ease both; }
+  .anim-slide.pos-top_left .msg, .anim-slide.pos-bottom_left .msg { animation: slide-l .3s ease both; }
+  .anim-slide.pos-top_right .msg, .anim-slide.pos-bottom_right .msg, .anim-slide.pos-center .msg { animation: slide-r .3s ease both; }
+  .anim-pop .msg { animation: pop .25s ease both; }
+  .msg.out { opacity: 0; }
+  @keyframes fade { from { opacity: 0; } }
+  @keyframes slide-l { from { opacity: 0; transform: translateX(-24px); } }
+  @keyframes slide-r { from { opacity: 0; transform: translateX(24px); } }
+  @keyframes pop { from { opacity: 0; transform: scale(.85); } }
+</style>
+</head>
+<body>
+<div id="stack"></div>
+<script>
+(() => {
+  "use strict";
+  const token = new URLSearchParams(location.search).get("token") || "";
+  const stack = document.getElementById("stack");
+  const FALLBACK = { font_family: "Segoe UI", font_size: 26, text_color: "#ffffff", background_color: "#000000",
+                     background_opacity: 0, position: "bottom_left", animation: "slide", duration_ms: 12000, max_visible: 7 };
+  let style = FALLBACK, showAvatars = true;
+
+  function rgba(hex, opacity) {
+    const n = parseInt(hex.slice(1), 16);
+    return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${Math.min(100, Math.max(0, opacity)) / 100})`;
+  }
+
+  // A stable, readable colour per person, so a conversation is easy to follow at a glance.
+  function nameColor(name) {
+    let h = 0;
+    for (const ch of String(name)) h = (h * 31 + ch.codePointAt(0)) % 360;
+    return `hsl(${h} 78% 72%)`;
+  }
+
+  function applyConfig(config) {
+    style = Object.assign({}, FALLBACK, config && config.style);
+    showAvatars = !(config && config.show_avatars === false);
+    const root = document.documentElement.style;
+    root.setProperty("--font", `"${style.font_family}", "Segoe UI", sans-serif`);
+    root.setProperty("--size", `${style.font_size}px`);
+    root.setProperty("--color", style.text_color);
+    root.setProperty("--bg", rgba(style.background_color, style.background_opacity));
+    stack.className = `pos-${style.position} anim-${style.animation}`;
+  }
+
+  // Fades a message out and removes it when its time is up.
+  function leave(el) {
+    if (!el || !el.isConnected) return;
+    el.classList.add("out");
+    setTimeout(() => el.remove(), 300);
+  }
+
+  function add(m) {
+    const el = document.createElement("div");
+    el.className = "msg";
+    if (showAvatars && typeof m.avatar === "string" && m.avatar.startsWith("https://")) {
+      const img = new Image();
+      img.referrerPolicy = "no-referrer";
+      img.alt = "";
+      img.onerror = () => img.remove();
+      img.src = m.avatar;
+      el.append(img);
+    }
+    const name = document.createElement("span");
+    name.className = "name";
+    name.textContent = m.nickname || m.user || "";
+    name.style.color = nameColor(m.user || m.nickname || "");
+    const text = document.createElement("span");
+    text.className = "text";
+    text.textContent = m.text || "";
+    el.append(name, text);
+    stack.append(el);
+    // Over the limit: drop the oldest at once. It must really be removed here, otherwise the count
+    // never goes down and this loop would never end.
+    while (stack.children.length > style.max_visible) stack.firstElementChild.remove();
+    setTimeout(() => leave(el), style.duration_ms);
+  }
+
+  function handle(m) {
+    switch (m.type) {
+      case "hello":
+      case "config": applyConfig(m.config); break;
+      case "chat": add(m); break;
+      case "clear": stack.replaceChildren(); break;
+    }
+  }
+
+  let delay = 1000;
+  function connect() {
+    const ws = new WebSocket(`ws://${location.host}/ws/chat?token=${encodeURIComponent(token)}`);
+    ws.onopen = () => { delay = 1000; };
+    ws.onmessage = (e) => { try { handle(JSON.parse(e.data)); } catch (_) { /* ignore malformed frames */ } };
+    ws.onclose = () => { setTimeout(connect, delay); delay = Math.min(delay * 2, 10000); };
+    ws.onerror = () => ws.close();
+  }
+
+  applyConfig(null);
+  connect();
+})();
+</script>
+</body>
+</html>
